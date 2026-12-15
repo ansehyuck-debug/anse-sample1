@@ -214,6 +214,7 @@ def get_scores():
             try:
                 # [변경] 'KS11' 대신 Yahoo Finance 심볼 '^KS11' 사용하여 KRX LOGOUT 오류 회피
                 df = fdr.DataReader('^KS11', start=target_date - timedelta(days=200))
+                df = df.dropna(subset=['Close']) # 최신 행 종가가 NaN이면 제외
                 if not df.empty and len(df) >= 125: # 최소 125일 데이터 필요
                     ma125 = df['Close'].rolling(window=125).mean().iloc[-1]
                     curr = df['Close'].iloc[-1]
@@ -239,7 +240,8 @@ def get_scores():
             target_date = datetime.now() - timedelta(days=i)
             try:
                 # [변경] '^KS11' 사용
-                df_rsi = fdr.DataReader('^KS11', start=target_date - timedelta(days=40)) 
+                df_rsi = fdr.DataReader('^KS11', start=target_date - timedelta(days=40))
+                df_rsi = df_rsi.dropna(subset=['Close']) # 최신 행 종가가 NaN이면 제외
                 if not df_rsi.empty and len(df_rsi) > 14: # 최소 14일 데이터 필요
                     delta = df_rsi['Close'].diff()
                     gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
@@ -265,6 +267,7 @@ def get_scores():
     try:
         # [변경] '^KS11' 사용
         df_ks = fdr.DataReader('^KS11', start=datetime.now() - timedelta(days=45))
+        df_ks = df_ks.dropna(subset=['Close']) # 종가가 NaN인 날짜는 거래일 후보에서 제외
         all_trading_days = df_ks.index.strftime('%Y%m%d').tolist()
         all_trading_days.reverse() # 최신 날짜부터 역순으로 검사
         
@@ -386,6 +389,9 @@ def get_scores():
         print("지표 5 (코스피200 옵션 풋콜 비율) 오류: %s" % str(e))
         scores.append(50)
     
+    # NaN 점수가 섞이면 최종 점수도 NaN이 되므로 기본값 50으로 대체
+    scores = [50 if pd.isna(s) else s for s in scores]
+
     # final_score = sum(scores) / len(scores) if scores else 50
     # 가중치 적용: 지표 1: 25%, 지표 2,3,4: 20%, 지표 5: 15%
     if len(scores) == 5:
@@ -405,6 +411,7 @@ def get_scores():
         try:
             # [변경] '^KS11' 사용
             df_kospi = fdr.DataReader('^KS11', start=target_date - timedelta(days=5)) # 넉넉한 과거 데이터 확보
+            df_kospi = df_kospi.dropna(subset=['Close']) # 최신 행 종가가 NaN이면 제외
             if not df_kospi.empty and len(df_kospi) >= 2: # 최소 2일 데이터 필요 (현재, 이전 종가)
                 curr_close = df_kospi['Close'].iloc[-1]
                 prev_close = df_kospi['Close'].iloc[-2]
