@@ -477,8 +477,20 @@ def generate_gemini_report(data):
         if not capable_models:
             raise Exception("사용 가능한 Gemini 모델을 찾을 수 없습니다.")
 
-        # 이름에 'flash'가 포함된 모델을 우선 선택 (없으면 첫 번째 모델)
-        target_model = next((m.name for m in capable_models if 'flash' in m.name.lower()), capable_models[0].name)
+        # 텍스트 응답이 가능한 모델만 후보로 삼는다 (tts/image/audio 전용 모델 제외)
+        excluded = ('tts', 'image', 'audio', 'embedding', 'aqa')
+        text_models = [m for m in capable_models
+                       if not any(x in m.name.lower() for x in excluded)]
+        if not text_models:
+            raise Exception("텍스트 응답이 가능한 Gemini 모델을 찾을 수 없습니다.")
+        # 안정 버전 flash 모델을 우선 선택하고, 없으면 preview가 아닌 flash, 그다음 flash 순으로 선택
+        target_model = next(
+            (m.name for m in text_models
+             if m.name.lower().endswith(('gemini-2.5-flash', 'gemini-2.0-flash'))),
+            next((m.name for m in text_models
+                  if 'flash' in m.name.lower() and 'preview' not in m.name.lower()),
+                 next((m.name for m in text_models if 'flash' in m.name.lower()),
+                      text_models[0].name)))
         print(f"시스템 자동 감지 모델 사용: {target_model}")
 
         # 3. 프롬프트 준비 (기존 파일 읽기)
