@@ -206,6 +206,18 @@ def get_put_call_ratio_from_krx_api(date_str):
 # Gemini 프롬프트에 함께 전달할 지표 원시값 (변환 점수만으로는 해석이 왜곡될 수 있음)
 RAW_VALUES = {}
 
+def piecewise_score(value, points):
+    """조각선형 스케일링: points는 (원시값, 점수) 목록. 중립점을 50점에 맞추고
+    극단 구간에서는 완만하게 0/100에 접근해 상·하한 고정을 줄인다."""
+    if value <= points[0][0]:
+        return float(points[0][1])
+    if value >= points[-1][0]:
+        return float(points[-1][1])
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x0 <= value <= x1:
+            return y0 + (value - x0) / (x1 - x0) * (y1 - y0)
+    return 50.0
+
 def get_scores():
     scores = []
     
@@ -221,7 +233,7 @@ def get_scores():
                 if not df.empty and len(df) >= 125: # 최소 125일 데이터 필요
                     ma125 = df['Close'].rolling(window=125).mean().iloc[-1]
                     curr = df['Close'].iloc[-1]
-                    score1 = min(max((curr/ma125 - 0.9) / 0.2 * 100, 0), 100)
+                    score1 = piecewise_score(curr/ma125, [(0.75, 0), (0.90, 20), (1.00, 50), (1.10, 80), (1.25, 100)])
                     RAW_VALUES['tdi_ratio'] = round(float(curr/ma125), 4)
                     print(f"지표 1 (KOSPI vs 125일 이평선 이격도) 성공: {target_date.strftime('%Y%m%d')} 데이터 사용, 점수: {score1:.2f}")
                     break
@@ -248,8 +260,9 @@ def get_scores():
                 df_rsi = df_rsi.dropna(subset=['Close']) # 최신 행 종가가 NaN이면 제외
                 if not df_rsi.empty and len(df_rsi) > 14: # 최소 14일 데이터 필요
                     delta = df_rsi['Close'].diff()
-                    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-                    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+                    # 표준 Wilder 방식 RSI (지수평활)
+                    gain = (delta.where(delta > 0, 0)).ewm(alpha=1/14, adjust=False).mean()
+                    loss = (-delta.where(delta < 0, 0)).ewm(alpha=1/14, adjust=False).mean()
                     rs = gain / loss
                     rsi = 100 - (100 / (1 + rs))
                     rsi_score = rsi.iloc[-1]
@@ -302,13 +315,8 @@ def get_scores():
             adr_score_raw = (total_adv / total_dec) * 100
             RAW_VALUES['adr_raw'] = round(float(adr_score_raw), 2)
             
-            # ADR 값을 0~100 스케일로 변환 (70~120 범위 사용)
-            if adr_score_raw <= 70:
-                adr_score_scaled = 0
-            elif adr_score_raw >= 120:
-                adr_score_scaled = 100
-            else:
-                adr_score_scaled = (adr_score_raw - 70) / (120 - 70) * 100
+            # ADR 조각선형 변환: 균형(100)을 50점에 맞춤
+            adr_score_scaled = piecewise_score(adr_score_raw, [(60, 0), (80, 20), (100, 50), (120, 85), (140, 100)])
             
             scores.append(adr_score_scaled)
             print("지표 3 (ADR) 성공: %.2f (원시값), %.2f (스케일된 값) [정확히 %d일 데이터 합산]" % (adr_score_raw, adr_score_scaled, days_found))
@@ -340,18 +348,9 @@ def get_scores():
             vix = vkospi_value
             RAW_VALUES['vkospi_raw'] = round(float(vix), 2)
             
-            # 20일 윈도우 min/max 기반 스케일링 
-            # KRX API는 일별 데이터만 제공하므로, 20일치 데이터를 얻으려면 여러 번 호출 필요
-            # 아니면 한 번에 긴 기간을 요청하는 API를 찾아야 함.
-            # 일단은 현재 가져온 1일치 VKOSPI 값으로 직접 스케일링
-            # VKOSPI의 일반적인 범위는 10~40.
-            # 10 이하: 극심한 탐욕 (100점), 40 이상: 극심한 공포 (0점)
-            if vix <= 10:
-                v_score = 100
-            elif vix >= 40:
-                v_score = 0
-            else:
-                v_score = 100 - (vix - 10) / (40 - 10) * 100 # 선형 스케일링
+            # VKOSPI 조각선형 변환: 평상시 수준(19)을 50점에 맞춤.
+            # 40 이상에서도 0에 고정되지 않고 60에서 0에 도달
+            v_score = piecewise_score(vix, [(10, 100), (14, 80), (19, 50), (25, 30), (40, 15), (60, 0)])
             
             scores.append(v_score)
             print("지표 4 (VKOSPI) 성공: %.2f (원시값), %.2f (스케일된 값)" % (vix, v_score))
@@ -380,16 +379,8 @@ def get_scores():
             scores.append(50)
         else:
             RAW_VALUES['pcr_raw'] = round(float(put_call_ratio_raw), 2)
-            # PCR이 100(1.0)을 기준으로 어떻게 변하는지 매핑
-            # 보통 70(탐욕) ~ 130(공포) 범위를 많이 사용하지만, 조금 더 넓은 범위를 사용합니다.
-            # 제안 (조금 더 넓은 범위): 60(탐욕) ~ 180(공포)
-            if put_call_ratio_raw <= 60:
-                put_call_score = 100
-            elif put_call_ratio_raw >= 180:
-                put_call_score = 0
-            else:
-                # 역비례 계산 (낮을수록 점수 높음)
-                put_call_score = 100 - (put_call_ratio_raw - 60) / (180 - 60) * 100
+            # PCR 조각선형 변환: 평상시 수준(90)을 50점에 맞춤
+            put_call_score = piecewise_score(put_call_ratio_raw, [(30, 100), (45, 90), (60, 80), (90, 50), (130, 25), (180, 0)])
             
             scores.append(put_call_score)
             print("지표 5 (코스피200 옵션 풋콜 비율) 성공: %.2f (원시값), %.2f (스케일된 값)" % (put_call_ratio_raw, put_call_score))
@@ -545,7 +536,7 @@ def generate_gemini_report(data):
             - TDI: raw_values.tdi_ratio는 코스피/125일 이평선 비율입니다. 0.90 이하 극단적 공포, 1.10 이상 극심한 탐욕입니다.
             - ADR: raw_values.adr_raw는 상승/하락 종목 비율(20일)입니다. 70 이하 매수 부재, 100 부근 균형, 120 이상 과열(극심한 탐욕)입니다. 128처럼 120을 넘으면 '균형'이 아니라 과열로 해석하세요.
             - VKOSPI: raw_values.vkospi_raw가 40 이상이면 극심한 불안 구간입니다.
-            - PCR: raw_values.pcr_raw는 풋/콜 거래량 비율(%)입니다. 60 이하 콜 우위 과열, 100 부근 균형, 180 이상 풋 우위 공포입니다. 100.00점(원시값 60 이하)을 '힘의 균형'으로 해석하지 마세요.
+            - PCR: raw_values.pcr_raw는 풋/콜 거래량 비율(%)입니다. 60 이하 콜 우위 과열, 90 부근 균형, 180 이상 풋 우위 공포입니다. 높은 점수(원시값 60 이하)를 '힘의 균형'으로 해석하지 마세요.
         7. **심리 상태 키워드 생성**:
             - 각 지표의 '상태' 칸에 단순히 '극단적 공포', '공포', '중립', '극심한 탐욕'만 적어도 되지만, 점수를 해석하여 [상태/심리] 형식으로 풍성하게 표현하세요.
             - 0에 가까울수록 극단적 공포, 100에 가까울수록 극심한 탐욕인 점은 참고하세요.
