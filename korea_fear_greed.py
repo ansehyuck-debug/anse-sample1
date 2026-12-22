@@ -203,6 +203,9 @@ def get_put_call_ratio_from_krx_api(date_str):
     
     return put_call_ratio
 
+# Gemini 프롬프트에 함께 전달할 지표 원시값 (변환 점수만으로는 해석이 왜곡될 수 있음)
+RAW_VALUES = {}
+
 def get_scores():
     scores = []
     
@@ -219,6 +222,7 @@ def get_scores():
                     ma125 = df['Close'].rolling(window=125).mean().iloc[-1]
                     curr = df['Close'].iloc[-1]
                     score1 = min(max((curr/ma125 - 0.9) / 0.2 * 100, 0), 100)
+                    RAW_VALUES['tdi_ratio'] = round(float(curr/ma125), 4)
                     print(f"지표 1 (KOSPI vs 125일 이평선 이격도) 성공: {target_date.strftime('%Y%m%d')} 데이터 사용, 점수: {score1:.2f}")
                     break
                 else:
@@ -249,6 +253,7 @@ def get_scores():
                     rs = gain / loss
                     rsi = 100 - (100 / (1 + rs))
                     rsi_score = rsi.iloc[-1]
+                    RAW_VALUES['rsi'] = round(float(rsi_score), 2)
                     print(f"지표 2 (RSI) 성공: {target_date.strftime('%Y%m%d')} 데이터 사용, 점수: {rsi_score:.2f}")
                     break
                 else:
@@ -295,6 +300,7 @@ def get_scores():
         
         if days_found == 20 and total_dec > 0:
             adr_score_raw = (total_adv / total_dec) * 100
+            RAW_VALUES['adr_raw'] = round(float(adr_score_raw), 2)
             
             # ADR 값을 0~100 스케일로 변환 (70~120 범위 사용)
             if adr_score_raw <= 70:
@@ -332,6 +338,7 @@ def get_scores():
             scores.append(50)
         else:
             vix = vkospi_value
+            RAW_VALUES['vkospi_raw'] = round(float(vix), 2)
             
             # 20일 윈도우 min/max 기반 스케일링 
             # KRX API는 일별 데이터만 제공하므로, 20일치 데이터를 얻으려면 여러 번 호출 필요
@@ -372,6 +379,7 @@ def get_scores():
             print("지표 5 (코스피200 옵션 풋콜 비율) 최종 오류: 10일 동안 데이터를 찾지 못했습니다. 기본값 50 사용.")
             scores.append(50)
         else:
+            RAW_VALUES['pcr_raw'] = round(float(put_call_ratio_raw), 2)
             # PCR이 100(1.0)을 기준으로 어떻게 변하는지 매핑
             # 보통 70(탐욕) ~ 130(공포) 범위를 많이 사용하지만, 조금 더 넓은 범위를 사용합니다.
             # 제안 (조금 더 넓은 범위): 60(탐욕) ~ 180(공포)
@@ -531,7 +539,14 @@ def generate_gemini_report(data):
             - 점수가 60점 미만이면, 'text-yellow-400' 클래스를 부여하세요.
             - 점수가 80점 미만이면, 'text-emerald-500' 클래스를 부여하세요.
             - 그 외 구간은 'text-primary' 클래스를 부여하세요.
-        6. **심리 상태 키워드 생성**:
+        6. **지표 해석 기준 (매우 중요)**: JSON의 'raw_values'는 변환 전 원시값입니다. 상태 문구와 분석은 점수만이 아니라 원시값을 기준으로 판단하세요.
+            - 점수 구간: 20 미만 극단적 공포, 20~40 공포, 40~60 중립, 60~80 탐욕, 80 이상 극심한 탐욕. 상태 키워드는 이 구간과 모순되면 안 됩니다.
+            - 점수 0.00 또는 100.00은 변환 범위의 끝에 걸려 고정된 값일 수 있습니다. 이때는 원시값으로 강도를 판단하세요.
+            - TDI: raw_values.tdi_ratio는 코스피/125일 이평선 비율입니다. 0.90 이하 극단적 공포, 1.10 이상 극심한 탐욕입니다.
+            - ADR: raw_values.adr_raw는 상승/하락 종목 비율(20일)입니다. 70 이하 매수 부재, 100 부근 균형, 120 이상 과열(극심한 탐욕)입니다. 128처럼 120을 넘으면 '균형'이 아니라 과열로 해석하세요.
+            - VKOSPI: raw_values.vkospi_raw가 40 이상이면 극심한 불안 구간입니다.
+            - PCR: raw_values.pcr_raw는 풋/콜 거래량 비율(%)입니다. 60 이하 콜 우위 과열, 100 부근 균형, 180 이상 풋 우위 공포입니다. 100.00점(원시값 60 이하)을 '힘의 균형'으로 해석하지 마세요.
+        7. **심리 상태 키워드 생성**:
             - 각 지표의 '상태' 칸에 단순히 '극단적 공포', '공포', '중립', '극심한 탐욕'만 적어도 되지만, 점수를 해석하여 [상태/심리] 형식으로 풍성하게 표현하세요.
             - 0에 가까울수록 극단적 공포, 100에 가까울수록 극심한 탐욕인 점은 참고하세요.
             - 각 지표의 특성(RSI는 과매수/과매도, VKOSPI는 불안/안정 등)에 맞게 창의적으로 짧게 적어주세요.    
@@ -636,7 +651,9 @@ output_data = {
     "kospi_value": kospi_value,
     "kospi_change_point": kospi_change_point,
     "kospi_change_rate": kospi_change_rate,
-    "indicator_scores": individual_scores # individual_scores로 변경하여 프롬프트와 맞춤
+    "indicator_scores": individual_scores,
+    "individual_scores": individual_scores,
+    "raw_values": RAW_VALUES
 }
 
 # [추가] 제미나이 리포트 생성 실행
